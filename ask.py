@@ -1,44 +1,76 @@
 #!/usr/bin/env python3
 """
-ask.py — Ask the SemiKong agent your own troubleshooting question.
+ask.py - Ask the SemiKong agent your own troubleshooting question.
 
 Usage:
     python ask.py "Operator sees particle defects after PECVD deposition"
     python ask.py
-        (with no question — it will prompt you to type one)
+        (with no question -- it will prompt you to type one)
 
 Requires:
     - The mock vLLM server running (start it once with: bash start_server.sh)
     - The corpus already ingested (run_demo.sh does this automatically;
       if ./chroma_db and ./bm25.pkl don't exist yet, run run_demo.sh first)
+
+Note: this script ALWAYS uses the chroma_db/ and bm25.pkl that live in the
+same folder as this file, regardless of any CHROMA_DIR / BM25_PATH /
+FAKE_EMBEDDINGS environment variables that may already be set elsewhere
+(e.g. by a pod bootstrap script) -- that's the most common cause of
+"No reliable source in knowledge base" for every question.
 """
 import os
 import sys
+import pickle
 
-# Same defaults run_demo.sh uses — set BEFORE importing the agent package.
-os.environ.setdefault("FAKE_EMBEDDINGS", "1")
-os.environ.setdefault("CHROMA_DIR", "./chroma_db")
-os.environ.setdefault("BM25_PATH", "./bm25.pkl")
-os.environ.setdefault("VLLM_URL", "http://localhost:8000/v1")
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Force (not setdefault) -- this tool always queries the local demo indices.
+os.environ["FAKE_EMBEDDINGS"] = "1"
+os.environ["CHROMA_DIR"] = os.path.join(HERE, "chroma_db")
+os.environ["BM25_PATH"]  = os.path.join(HERE, "bm25.pkl")
+os.environ.setdefault("VLLM_URL",   "http://localhost:8000/v1")
 os.environ.setdefault("MODEL_PATH", "mock-semikong")
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+
+
+def _check_index():
+    """Make sure the local knowledge base exists and isn't empty.
+    Returns the chunk count, or exits with a friendly message."""
+    bm25_path = os.environ["BM25_PATH"]
+    if not os.path.exists(bm25_path):
+        print("\n  The knowledge base hasn't been built in this folder yet.")
+        print(f"  Expected to find: {bm25_path}")
+        print("  Fix: run this first ->  bash run_demo.sh\n")
+        sys.exit(1)
+    with open(bm25_path, "rb") as f:
+        data = pickle.load(f)
+    n = len(data.get("chunks", []))
+    if n == 0:
+        print("\n  The knowledge base is empty (0 documents).")
+        print("  Fix: run this first ->  bash run_demo.sh\n")
+        sys.exit(1)
+    return n
+
 
 from agent.orchestrator import troubleshoot  # noqa: E402
 
 
 def main():
+    n_chunks = _check_index()
+
     if len(sys.argv) > 1:
         query = " ".join(sys.argv[1:])
     else:
         query = input("Ask a fab troubleshooting question: ").strip()
 
     if not query:
-        print("No question entered — exiting.")
+        print("No question entered -- exiting.")
         return
 
     print("\n" + "=" * 70)
     print(f"  Question: {query}")
+    print(f"  (knowledge base: {n_chunks} document section(s) loaded)")
     print("=" * 70)
 
     try:
